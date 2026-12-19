@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+ <meta name="theme-color" content="#f4f6fb">
+ <meta name="apple-mobile-web-app-capable" content="yes">
+ <meta name="apple-mobile-web-app-title" content="提词器">
+ <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+ <meta name="description" content="在 iPhone 上编辑文稿、练习口播，用画中画悬浮提词。">
+ <title>悬浮提词器</title>
+ <link rel="apple-touch-icon" href="./icon-180.png">
+ <link rel="icon" href="./mark.svg">
+ <link rel="manifest" href="./manifest.webmanifest">
+ <link rel="stylesheet" href="./app.css?v=6">
+ <link rel="preload" as="image" href="./silk.webp">
+ <script defer src="./icons.js"></script>
+ <script defer src="./engine.js?v=6"></script>
+ <script defer src="./vendor/mux.js"></script>
+ <script defer src="./movie.js?v=6"></script>
+ <script defer src="./quality.js?v=6"></script>
+ <script defer src="./app.js?v=6"></script>
+</head>
+<body>
+ <div id="shell">
+  <header class="top">
+   <div class="brand"><img src="./mark.svg" alt="" width="42" height="42"><h1>悬浮提词器</h1></div>
+   <nav aria-label="文稿与帮助">
+    <button class="quiet" id="help" aria-label="使用指南"><i data-icon="CircleHelp"></i><span class="desktop">使用指南</span></button>
+    <button class="white" id="files"><i data-icon="FolderClosed"></i>文稿库</button>
+    <button class="new" id="create" aria-label="新建文稿" title="新建文稿"><i data-icon="Plus"></i></button>
+   </nav>
+  </header>
+  <main>
+   <section class="stage" id="stage" aria-label="提词预览">
+    <div class="stage-head">
+     <div class="titleblock">
+      <h2 id="docTitle"></h2>
+      <p id="info"></p>
+     </div>
+     <button id="edit" class="glass"><i data-icon="SquarePen"></i>编辑<span class="desktop">文稿</span></button>
+    </div>
+    <div id="reading" class="reading" aria-label="文稿，向上或向下滑动调整进度" tabindex="0">
+     <div class="reading-line" aria-hidden="true"></div>
+     <div class="words"></div>
+    </div>
+    <div class="player">
+     <div class="seek">
+      <time id="elapsed">00:00</time>
+      <input type="range" id="timeline" min="0" step="0.01" value="0" aria-label="播放进度">
+      <time id="total">00:00</time>
+     </div>
+     <div class="transport">
+      <button id="rewind" title="回到开头" aria-label="回到开头"><i data-icon="SkipBack"></i></button>
+      <div class="transport-main">
+       <button id="prev" aria-label="后退 5 秒" title="后退 5 秒"><i data-icon="Back"></i></button>
+       <button id="play" class="play" aria-label="播放"><i data-icon="Play"></i></button>
+       <button id="next" aria-label="快进 5 秒" title="快进 5 秒"><i data-icon="Next"></i></button>
+      </div>
+      <button id="expand" aria-label="全屏提词" title="全屏提词"><i data-icon="Maximize"></i></button>
+     </div>
+    </div>
+    <span id="listening" hidden><i data-icon="Voice"></i><span>正在聆听</span></span>
+   </section>
+   <section class="settings panel" aria-label="提词设置">
+    <div class="row head"><h2>提词设置</h2><button class="link" id="reset" title="重置提词设置" aria-label="重置提词设置"><i data-icon="RotateCcw"></i>重置</button></div>
+    <div class="segment" aria-label="提词模式">
+     <button id="auto" aria-pressed="true"><i data-icon="AlignLeft"></i>匀速滚动</button>
+     <button id="voice" aria-pressed="false"><i data-icon="Voice"></i>语音跟读</button>
+    </div>
+    <div class="tuning">
+     <div class="setting" id="speedBox">
+      <div class="row"><label for="speed"><i data-icon="Gauge"></i>滚动速度</label><output for="speed" id="speedOut"></output></div>
+      <input type="range" id="speed" min="60" max="420" step="5" aria-label="每分钟字数">
+     </div>
+     <div id="speechBox" hidden><p>点播放，跟着你的声音翻行。语音识别由浏览器提供，可能联网处理。切到相机后改用匀速。</p><button class="link" id="usePace" hidden></button></div>
+     <div class="setting">
+      <div class="row"><label for="size"><i data-icon="Type"></i>文字大小</label><output for="size" id="sizeOut"></output></div>
+      <input type="range" id="size" min="16" max="38" step="1">
+     </div>
+     <div class="setting">
+      <div class="row"><label for="trans"><i data-icon="Transparency"></i>背景透明度</label><output for="trans" id="transOut"></output></div>
+      <input type="range" id="trans" min="0" max="100" step="1">
+     </div>
+     <div class="row color-setting">
+      <span id="colorLabel"><i data-icon="Palette"></i>文字颜色</span>
+      <div id="palette" role="group" aria-labelledby="colorLabel">
+       <label class="chip custom" for="customColor" title="自选颜色"><input id="customColor" type="color" value="#ffa16e" aria-label="自选文字颜色"></label>
+      </div>
+     </div>
+    </div>
+    <div class="actions">
+     <button class="primary" id="startPip"><i data-icon="Pip"></i>悬浮提词</button>
+     <button id="camera" class="camera-link"><i data-icon="Video"></i>提词拍摄</button>
+    </div>
+   </section>
+  </main>
+ </div>
+ <dialog id="sheet" aria-labelledby="sheetTitle">
+  <div class="sheet-head">
+   <h2 id="sheetTitle"></h2>
+   <button class="close" id="close" aria-label="关闭"><i data-icon="X"></i></button>
+  </div>
+  <div class="sheet-body" id="content"></div>
+ </dialog>
+ <div id="toast" role="status" hidden></div>
+ <noscript>请在 Safari 中启用 JavaScript 后打开提词器。</noscript>
+</body>
+</html>
