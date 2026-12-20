@@ -66,6 +66,7 @@ const Movie = (()=>{
    return {
      pages,perPage,duration:pages.length*cardSeconds,
      pageAt:t=>bound(Math.floor(t/cardSeconds)),
+     pageStart:p=>bound(p)*cardSeconds,
      pageTime:p=>(bound(p)+.5)*cardSeconds,
      selected:t=>Math.floor(Cue.at(book,t).idx/perPage)
    };

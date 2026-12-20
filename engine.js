@@ -114,6 +114,8 @@ const Cue = (() => {
    const source=text.slice(begin,cursor+80);
    const n=heard.length;
    if(n<=2){
+     // An interim two-character result may extend the character just matched.
+     if(n===2&&cursor>0&&text.startsWith(heard,cursor-1))return cursor+1;
      const pos=text.indexOf(heard,cursor);
      return pos>=cursor&&pos<=cursor+(n===1?0:1)?pos+n:cursor;
    }

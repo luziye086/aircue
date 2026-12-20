@@ -27,7 +27,7 @@ const CameraQuality=(()=>{
      width,height,fps,short,long,
      brief:[recognized||res?.replaceAll(' ','')||'—',fpsText||'— fps'].join(' · '),
      label:[res||'分辨率未报告',fpsText||'帧率未报告'].join(' · '),
-     facing:s.facingMode
+     facing:s.facingMode,deviceId:s.deviceId
    };
  }
  function mismatch(pref,r){

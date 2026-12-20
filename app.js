@@ -1,14 +1,10 @@
 'use strict';
 const $=id=>document.getElementById(id);
 document.querySelectorAll('i[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));
-const {time,clamp}=Cue, key='aircue-v1',defaults={speed:200,size:24,trans:40,color:'#ffffff'};
+const {time,clamp}=Cue, defaults={speed:200,size:24,trans:40,color:'#ffffff'};
 const example={id:'intro',title:'我的第一段口播',body:'大家好，欢迎来到我的频道。\n今天想和大家分享一个\n让口播更自然的小技巧。\n\n试着把镜头想象成\n一位正在听你说话的朋友。\n先微笑，再开口。\n\n说完一句，留一点空白，\n给自己呼吸的时间，\n也给对方思考的时间。\n\n下一次面对镜头时，\n不妨试试看。'};
-let db;
-try{db=JSON.parse(localStorage.getItem(key))}catch{}
-if(!db||!Array.isArray(db.files)||!db.files.length)db={files:[{...example}],active:example.id};
-delete db.delay;
-let style={...defaults,...db.style};
-let doc=db.files.find(f=>f.id===db.active)||db.files[0], book, position=0,playing=false,mode='auto';
+const store=cueStorage(example);
+let shelf={files:[example]},prefs={},style,doc,book,position=0,playing=false,mode='auto';
 let toastTimer,animation,clockStart,screenLock,editorClean=null,overrideClose=null;
 let movieCache=null,pace=0,recognizer=null,spokenCursor=0,speechStart=0,speechFrom=0,heardAt=0,voiceFrame,voiceT=0;
 let monitor=null,monShape=null;
@@ -19,9 +15,18 @@ function message(text,ttl=2700){
  (sheet.open?sheet:document.body).append(el);
  el.textContent=text;el.hidden=false;toastTimer=setTimeout(()=>el.hidden=true,ttl);
 }
-function persist(){
- db.active=doc.id;db.style=style;
- try{localStorage.setItem(key,JSON.stringify(db));return true}catch{message(storageWarn,5200);return false}
+function persist(changes){
+ try{store.settings(changes)}catch{message('浏览器没有保存设置，刷新后可能恢复原值。',5200)}
+}
+async function reloadLibrary(){
+ try{shelf=await store.load()}catch{message('无法读取文稿库，请检查浏览器的网站数据权限。',5200)}
+}
+async function changeLibrary(update){
+ try{
+   const {latest,result}=await store.change(update);
+   shelf=latest;
+   return result;
+ }catch{message(storageWarn,5200)}
 }
 function dropMovie(){if(movieCache){URL.revokeObjectURL(movieCache.url);movieCache=null}}
 async function keepAwake(){
@@ -40,6 +45,7 @@ function shape(el){
 }
 let mainShape;
 function resize(){
+ if(!book)return;
  mainShape=shape(reader);
  if(monitor)monShape=shape(monitor);
  draw();
@@ -140,7 +146,7 @@ function expand(){
 }
 $('expand').onclick=expand;
 document.addEventListener('keydown',e=>{
- if(sheet.open||e.target.matches('input, textarea, [contenteditable]'))return;
+ if(!book||sheet.open||e.target.matches('input, textarea, [contenteditable]'))return;
  if(e.key==='Escape'&&stage.classList.contains('expanded'))expand();
  if(e.code==='Space'&&!e.target.closest('button')){e.preventDefault();play()}
  if(e.key==='ArrowLeft')seek(position-5);
@@ -188,7 +194,7 @@ function syncStyles(){
  if(custom){$('customColor').value=style.color}
 }
 function chooseColor(c){
- style.color=c;syncStyles();draw();dropMovie();persist();
+ style.color=c;syncStyles();draw();dropMovie();persist({style:{color:c}});
 }
 for(const [color,label] of swatches){
  const button=document.createElement('button');
@@ -202,10 +208,10 @@ for(const name of ['speed','size','trans']){
    style[name]=$(name).valueAsNumber;syncStyles();
    if(name!=='trans')rebuild(true,name==='size');else dropMovie();
  };
- $(name).onchange=persist;
+ $(name).onchange=()=>persist({style:{[name]:style[name]}});
 }
 $('reset').onclick=()=>{
- pause();style={...defaults};pace=0;setMode('auto');syncStyles();rebuild(true);persist();message('已恢复默认提词设置');
+ pause();style={...defaults};pace=0;setMode('auto');syncStyles();rebuild(true);persist({style});message('已恢复默认提词设置');
 };
 function setMode(next){
  if(mode!==next)pause();
@@ -219,7 +225,7 @@ function setMode(next){
 $('auto').onclick=()=>setMode('auto');
 $('voice').onclick=()=>setMode('voice');
 $('usePace').onclick=()=>{
- style.speed=pace;setMode('auto');syncStyles();rebuild(true,false);persist();
+ style.speed=pace;setMode('auto');syncStyles();rebuild(true,false);persist({style:{speed:pace}});
  message('已采用练习语速');
 };
 function speechFail(messageText){
@@ -240,11 +246,15 @@ function listen(){
    let rec;
    try{rec=recognizer=new Speech()}catch{speechFail('当前浏览器无法启动语音识别');return}
    rec.lang='zh-CN';rec.continuous=true;rec.interimResults=true;rec.maxAlternatives=1;
+   let lastResult='';
    rec.onresult=e=>{
      if(recognizer!==rec)return;
      retries=0;
      let heard='';
      for(let j=e.results.length-1;j>=0&&heard.length<60;j--)heard=e.results[j][0].transcript+heard;
+     const normalized=Cue.norm(heard);
+     if(normalized.length<=2&&normalized===lastResult)return;
+     lastResult=normalized;
      const p=Cue.follow(book.spoken,heard,spokenCursor);
      const now=performance.now();
      if(p>spokenCursor){
@@ -308,30 +318,53 @@ sheet.addEventListener('click',e=>{
  if(e.clientX<b.x||e.clientX>b.right||e.clientY<b.y||e.clientY>b.bottom)closeModal();
 });
 function switchDoc(file){
- pause();doc=file;pace=0;setMode('auto');rebuild();persist();
+ pause();doc=file;pace=0;setMode('auto');rebuild();
 }
-function edit(file=null){
+window.addEventListener('storage',async e=>{
+ if(!book||(e.key!==store.key&&e.key!==null))return;
+ await reloadLibrary();
+ if($('libraryList')){renderLibrary();return}
+ // Do not replace the text under an open editor, recording or running prompt.
+ if(sheet.open||playing)return;
+ const current=shelf.files.find(f=>f.id===doc.id);
+ if(!current||current.revision!==doc.revision)switchDoc(current||shelf.files[0]);
+});
+async function edit(file=null){
+ await reloadLibrary();
+ const session=store.editor(shelf,file);
  const original={title:file?.title||'',body:file?.body||''};
- const draft=db.drafts?.[file?.id||'new']||original;
+ const draft=session.draft||original;
+ let estimateTimer,saving=false;
  modal(file?'编辑文稿':'新建文稿',
  '<input id="docName" aria-label="标题" maxlength="80" placeholder="文稿标题（可选）">'+
  '<div class="tools"><button id="paste" class="link">'+icon('ClipboardPaste')+'粘贴文稿</button><button class="link danger" id="clear">清空正文</button></div>'+
  '<textarea lang="zh-CN" spellcheck="false" placeholder="写下或粘贴台词，换行可以控制断句。" aria-label="正文" id="paper"></textarea>'+
- '<p class="small" id="draftInfo"></p><p id="draftError" role="alert" hidden></p><div class="row rowbtn"><button class="soft" id="discard">取消</button><button id="commit" class="primary">保存并使用</button></div>');
+ '<p class="small" id="draftInfo"></p><p id="draftError" role="alert" hidden></p><div class="row rowbtn"><button class="soft" id="discard">取消</button><button id="commit" class="primary">保存并使用</button></div>',()=>clearTimeout(estimateTimer));
  const title=$('docName'),paper=$('paper');title.value=draft.title;paper.value=draft.body;
+ overrideClose=()=>{if(!saving)hide()};
  function check(){
    const n=Cue.count(paper.value);
-   $('draftInfo').textContent=n+' 字  ·  '+(n?'预计 '+time(Math.ceil(60*n/style.speed)):'支持多篇文稿')+'  ·  仅存本机';
+   clearTimeout(estimateTimer);
+   const show=text=>$('draftInfo').textContent=n+' 字  ·  '+text+'  ·  仅存本机';
+   const estimate=()=>{
+     const rows=Cue.wrap(paper.value.trim(),style.size);
+     show('预计 '+time(Math.ceil(Cue.make(rows,style.speed,style.size).duration)));
+   };
+   if(!n)show('支持多篇文稿');
+   else if(n<500)estimate();
+   else{show('正在估算…');estimateTimer=setTimeout(estimate,180)}
    $('commit').disabled=!n;
  }
  function autosave(){
-   db.drafts??={};db.drafts[file?.id||'new']={title:title.value,body:paper.value};
-   persist();check();$('draftError').hidden=true;
+   const name=title.value,body=paper.value;
+   changeLibrary(latest=>session.autosave(latest,name,body));
+   check();$('draftError').hidden=true;
  }
  check();title.oninput=paper.oninput=autosave;
  $('paste').onclick=async()=>{
    try{
      const text=await navigator.clipboard.readText();
+     if(!paper.isConnected||saving)return;
      if(!text)throw Error('empty');
      paper.setRangeText(text,paper.selectionStart,paper.selectionEnd,'end');autosave();
    }catch{paper.focus();message('请在正文里长按并选择“粘贴”')}
@@ -340,14 +373,18 @@ function edit(file=null){
    if(!paper.value)return;
    paper.value='';autosave();paper.focus();
  };
- $('discard').onclick=()=>{if(db.drafts){delete db.drafts[file?.id||'new'];persist()}hide()};
- $('commit').onclick=()=>{
+ $('discard').onclick=()=>{if(!saving){changeLibrary(session.discard);hide()}};
+ $('commit').onclick=async()=>{
+   if(saving)return;
    const body=paper.value.trim();if(!body)return;
    if(!Cue.wrap(body,style.size).length){$('draftError').hidden=false;$('draftError').textContent='请先输入一段台词';return}
    const name=title.value.trim()||Array.from(body.split('\n')[0]).slice(0,18).join('')||'新文稿';
-   const saved={id:file?.id||String(Date.now()),title:name,body};
-   db.files=[saved,...db.files.filter(f=>f.id!==saved.id)];if(db.drafts)delete db.drafts[file?.id||'new'];
-   hide();switchDoc(saved);
+   saving=true;content.inert=true;
+   const result=await changeLibrary(latest=>session.save(latest,name,body));
+   saving=false;content.inert=false;
+   if(!result||!paper.isConnected)return;
+   hide();switchDoc(result.saved);
+   if(result.conflict)message('原稿已在其他页面更改或删除，本次修改已另存为副本。',5200);
  };
  if(draft!==original)message('已恢复未保存的草稿');
  if(!file)paper.focus();
@@ -356,28 +393,42 @@ function removeFile(file){
  modal('删除文稿','<p id="question"></p><div class="row rowbtn"><button class="soft" id="keep">取消</button><button id="erase" class="primary danger-bg">删除</button></div>');
  $('question').textContent='确定删除《'+file.title+'》吗？删除后无法恢复。';
  $('keep').onclick=library;
- $('erase').onclick=()=>{
-   db.files=db.files.filter(f=>f.id!==file.id);
-   if(!db.files.length)db.files=[{...example}];
-   if(db.drafts)delete db.drafts[file.id];
-   if(doc.id===file.id)switchDoc(db.files[0]);else persist();
-   library();
+ $('erase').onclick=async e=>{
+   const button=e.currentTarget;
+   button.disabled=true;
+   const removed=await changeLibrary(latest=>store.remove(latest,file));
+   button.disabled=false;
+   if(removed===undefined||!button.isConnected)return;
+   if(doc.id===file.id)switchDoc(shelf.files.find(f=>f.id===file.id)||shelf.files[0]);
+   await library();
+   if(!removed)message('文稿已在其他页面更改，请重新确认。');
  };
 }
-function library(){
+async function library(){
+ await reloadLibrary();
  modal('文稿库','<div id="libraryList" class="filelist"></div><button class="primary" id="addDoc">'+icon('Plus')+'新建文稿</button><p style="margin-top:13px" class="small">文稿保存在当前浏览器或主屏幕应用中。清除网站数据会移除文稿，请保留重要原稿。</p>');
  overrideClose=hide;
  $('addDoc').onclick=()=>edit();
- for(const file of db.files){
+ renderLibrary();
+}
+function renderLibrary(){
+ const list=$('libraryList'),scroll=list.scrollTop;
+ list.replaceChildren();
+ for(const file of shelf.files){
    const row=document.createElement('div');row.className='file'+(doc.id===file.id?' active':'');
    row.innerHTML='<button class="select">'+icon(file.id===doc.id?'Check':'FileText')+'<span class="name"><b></b><span class="details"></span></span></button><button class="remove" aria-label="编辑">'+icon('SquarePen')+'</button><button class="remove" aria-label="删除">'+icon('Trash2')+'</button>';
    row.querySelector('b').textContent=file.title;
-   row.querySelector('.details').textContent=Cue.count(file.body)+' 字'+(db.drafts?.[file.id]?' · 有草稿':'');
+   row.querySelector('.details').textContent=Cue.count(file.body)+' 字'+(store.draftsFor(shelf,file.id).length?' · 有草稿':'');
    const [select,editButton,remove]=row.querySelectorAll('button');
-   select.onclick=()=>{if(doc.id!==file.id)switchDoc(file);hide()};
+   select.onclick=()=>{
+     if(file.id!==doc.id||file.revision!==doc.revision)switchDoc(file);
+     hide();
+     changeLibrary(latest=>{if(latest.files.some(f=>f.id===file.id))latest.active=file.id});
+   };
    editButton.onclick=()=>edit(file);remove.onclick=()=>removeFile(file);
-   $('libraryList').append(row);
+   list.append(row);
  }
+ list.scrollTop=scroll;
 }
 $('edit').onclick=()=>edit(doc);$('create').onclick=()=>edit();$('files').onclick=library;
 function guide(){
@@ -400,7 +451,7 @@ function guide(){
 $('help').onclick=guide;
 function recordingMode(){
  const voice=mode==='voice';pause();
- if(voice&&pace){style.speed=pace;syncStyles();rebuild(true,false);persist()}
+ if(voice&&pace){style.speed=pace;syncStyles();rebuild(true,false);persist({style:{speed:pace}})}
  setMode('auto');
  if(position>book.duration-.25)seek(0);
  return voice;
@@ -440,7 +491,7 @@ async function prepareMovie(kind='live',softwareOnly=false,anchor){
  let video,checkTimer,readyTimer,suppress=true,entered=false,opening=false;
  let attempt=0,stream=null,track=null,paint=null,pump=null,lastTick=0,elapsed=0,playingLive=false;
  let releaseMix=null,transitionAt=-Infinity,retried=false,manualPause=false,stalled=false;
- let pausedAt=-Infinity,cardPreview=null;
+ let pausedAt=-Infinity,cardPreview=null,selectedCard=false;
  const session=navigator.mediaSession;
  const done=()=>job.signal.aborted;
  const isEnd=()=>live?elapsed>=clock.duration:video.ended;
@@ -490,11 +541,12 @@ async function prepareMovie(kind='live',softwareOnly=false,anchor){
  const interruption='iOS 暂停了播放。切到“台词卡”，可以把一整段台词固定在小窗里。';
  const playingTip=live?'小窗已打开。切到苹果相机，观察蓝线是否继续移动。':'小窗已打开。蓝线显示当前行的进度。';
  const cardTip='先选一张卡，再打开小窗。卡片停在这一页，切到系统相机后不用点播放。';
+ const scriptPosition=()=>cards?deck.pages[page][0].start:clock.scriptTime(live?elapsed:video.currentTime||0);
  const chooseMode=next=>{
-   if(next!==kind)prepareMovie(next,false,cards?deck.pages[page][0].start:clock.start);
+   if(next!==kind)prepareMovie(next,false,scriptPosition());
  };
  for(const button of $('pipModes').children)button.onclick=()=>chooseMode(button.dataset.mode);
- $('tryCam').onclick=()=>{seek(clock.start);startCamera()};
+ $('tryCam').onclick=()=>{seek(scriptPosition());startCamera()};
  tip.textContent=cards?cardTip:live?'直接把文字画面送进小窗，不占用摄像头或麦克风。请先在相机里试录几秒。':'用无声视频自动提词。切到相机后若停住，可以换“实时悬浮”或“台词卡”。';
  $('pipNote').textContent=cards?'若小窗提供快进、快退键，可以尝试翻页。也可以回这里选下一张。':(voice?'已切为匀速。':'')+style.speed+' 字/分 · '+(clock.start>0?'从 '+time(clock.start)+' 这一行开始':'从首行开始')+(live?' · 实验功能，iOS 可能暂停后台刷新':'');
  function warn(text){
@@ -526,7 +578,7 @@ async function prepareMovie(kind='live',softwareOnly=false,anchor){
  }
  function selectPage(i){
    if(done()||!cards||suppress)return;
-   pauseMedia();showPage(i);
+   pauseMedia();showPage(i);selectedCard=true;
    if(Math.abs(video.currentTime-deck.pageTime(page))>.04)video.currentTime=deck.pageTime(page);
  }
  $('cardPrev').onclick=()=>selectPage(page-1);
@@ -574,9 +626,15 @@ async function prepareMovie(kind='live',softwareOnly=false,anchor){
    else if(stopped)tip.textContent='小窗已暂停。可以继续播放，或切换到台词卡。';
    else {tip.textContent=playingTip;hint.hidden=true}
  }
+ function startSelectedCard(){
+   if(!cards||!entered||!selectedCard)return;
+   // A frozen card uses the middle frame. Give it a full interval on autoplay.
+   selectedCard=false;video.currentTime=deck.pageStart(page);
+ }
  function resume(){
    if(done())return;
    if(isEnd())rewindVideo();
+   startSelectedCard();
    manualPause=false;
    const id=++attempt;
    const blocked=()=>{
@@ -650,6 +708,7 @@ async function prepareMovie(kind='live',softwareOnly=false,anchor){
  video.addEventListener('webkitpresentationmodechanged',sync);
  video.onplay=video.onplaying=()=>{
    if(done()||!entered)return;
+   if(!video.paused)startSelectedCard();
    manualPause=false;pausedAt=-Infinity;
    if(live&&!playingLive){playingLive=true;lastTick=performance.now()}
    updateTransport();
@@ -748,15 +807,17 @@ function cameraFailure(reason){
  $('reason').textContent=reason;
  $('retryCam').onclick=startCamera;$('backPip').onclick=()=>prepareMovie();
 }
-function review(blob){
+function review(blob,warning){
  const url=URL.createObjectURL(blob),mp4=blob.type.includes('mp4');
  const fileName=doc.title+'-口播.'+(mp4?'mp4':'webm');
  modal('回看录像','<video id="clip" controls playsinline preload="metadata"></video>'+
  '<p class="small" id="clipFormat" hidden></p>'+
+ '<p id="clipWarning" role="alert" hidden></p>'+
  '<p class="small">请先保存录像，离开此页后临时视频会被清除。</p>'+
  '<button id="saveClip" class="primary">'+icon('Share')+'分享或存储视频</button>'+
  '<a class="button soft" id="downloadClip">'+icon('Download')+'下载录像</a><button class="soft" id="recordAgain">重新拍摄</button>',()=>URL.revokeObjectURL(url));
  const clip=$('clip'),format=$('clipFormat');
+ if(warning){$('clipWarning').textContent=warning;$('clipWarning').hidden=false}
  let average=null;
  function showFormat(){
    if(!clip.isConnected)return;
@@ -803,7 +864,11 @@ async function startCamera(){
    cameraFailure('此浏览器无法录像，请用 Safari 打开或使用画中画。');return;
  }
  let active=true,stream,rec,side='user',timer,observer,started=false,parts=[],startAt=0;
- const endStream=()=>{stream?.getTracks().forEach(track=>track.stop());stream=null};
+ let trackEvents,mutedSource='',interruption='',gapWarning='';
+ function endStream(){
+   trackEvents?.abort();mutedSource='';
+   stream?.getTracks().forEach(track=>track.stop());stream=null;
+ }
  function cleanup(){
    active=false;clearInterval(timer);clearInterval(statsTimer);clearTimeout(noticeTimer);observer?.disconnect();
    if(rec?.state==='recording')rec.stop();
@@ -822,13 +887,13 @@ async function startCamera(){
  const feed=$('feed'),box=$('floatText'),record=$('record'),flip=$('toggleCam'),notice=$('recordInfo');
  const quality=CameraQuality,toggle=$('qualityToggle'),layer=$('qualityLayer'),apply=$('applyQuality'),cancel=$('qualityCancel');
  const opts=Array.from(layer.querySelectorAll('[data-setting]'));
- const prefFor=lens=>quality.choice(db.cameraQuality?.[lens]);
+ const prefFor=lens=>quality.choice(prefs.cameraQuality?.[lens]);
  let pref=prefFor(side),draft={...pref},caps={},busy=true,noticeTimer,statsTimer;
  const videoTrack=()=>stream?.getVideoTracks?.()[0];
  const grid=$('cameraGrid'),gridToggle=$('gridToggle');
  function layoutGrid(){
    if(!active)return;
-   const enabled=db.cameraGrid!==false;
+   const enabled=prefs.cameraGrid!==false;
    gridToggle.setAttribute('aria-pressed',String(enabled));
    const {videoWidth:w,videoHeight:h,clientWidth,clientHeight}=feed;
    grid.hidden=!(enabled&&w&&h&&clientWidth&&clientHeight);
@@ -838,29 +903,54 @@ async function startCamera(){
    grid.style.width=w*scale+'px';
    grid.style.height=h*scale+'px';
  }
- gridToggle.onclick=()=>{db.cameraGrid=db.cameraGrid===false;layoutGrid();persist()};
+ gridToggle.onclick=()=>{prefs.cameraGrid=prefs.cameraGrid===false;layoutGrid();persist({cameraGrid:prefs.cameraGrid})};
  layoutGrid();
  function hint(text,timeout=0){
    clearTimeout(noticeTimer);
    notice.textContent=text;notice.hidden=false;
    if(timeout)noticeTimer=setTimeout(()=>{if(active)notice.hidden=true},timeout);
  }
+ function lostSource(){
+   if(videoTrack()?.readyState!=='live')return '摄像头';
+   if(stream?.getAudioTracks()[0]?.readyState!=='live')return '麦克风';
+   return '';
+ }
+ function checkTracks(){
+   if(!active||!stream)return false;
+   const lost=lostSource();
+   if(lost){
+     if(!started)cameraFailure(lost+'已断开，请重新连接设备后再开始录像。');
+     else{
+       interruption||=lost+'在 '+time((performance.now()-startAt)/1000)+' 中断，录像已停止。请检查并保存已录部分。';
+       finish();
+     }
+     return false;
+   }
+   const muted=videoTrack().muted?'摄像头':stream.getAudioTracks()[0].muted?'麦克风':'';
+   if(!started)record.disabled=busy||!!muted;
+   if(muted){
+     if(started)gapWarning||=muted+'在 '+time((performance.now()-startAt)/1000)+' 曾暂停，请检查录像是否完整。';
+     if(muted!==mutedSource||notice.hidden)hint(muted+'暂时中断，请等待恢复。');
+   }else if(mutedSource)hint(mutedSource+'已恢复。',2200);
+   mutedSource=muted;
+   return !muted;
+ }
  function refresh(){
    if(!active||!stream)return;
    const r=quality.actual(videoTrack(),feed);
-   const name=(r.facing||side)==='environment'?'后置':'前置';
+   const name=r.facing==='environment'?'后置':r.facing==='user'?'前置':'摄像头';
    const setIfChanged=(id,value)=>{if($(id).textContent!==value)$(id).textContent=value};
    setIfChanged('captureSide',name+'采集');
    setIfChanged('captureActual',r.label);
    setIfChanged('captureReadout',r.brief);
-   toggle.setAttribute('aria-label',name+'镜头，实际采集 '+r.label+(started?'，录像中不能调整':'，调整画质'));
+   toggle.setAttribute('aria-label',name+'采集 '+r.label+(started?'，录像中不能调整':'，调整画质'));
    toggle.classList.toggle('adjusted',quality.mismatch(pref,r));
    return r;
  }
  function setBusy(value){
    busy=value;
    flip.disabled=toggle.disabled=busy||started;
-   record.disabled=busy;
+   record.disabled=busy||!!mutedSource;
    apply.disabled=busy;
    apply.textContent=busy?'正在应用…':'应用设置';
    cancel.disabled=busy;
@@ -917,7 +1007,7 @@ async function startCamera(){
        if(feed.paused)await feed.play();
      }
      if(!active)return;
-     pref=next;db.cameraQuality??={};db.cameraQuality[side]={...pref};persist();
+     pref=next;prefs.cameraQuality??={};prefs.cameraQuality[side]={...pref};persist({cameraQuality:{[side]:pref}});
      caps=quality.capabilities(videoTrack());
      setBusy(false);panel(false);
      const r=refresh();hint(captureMessage(r),quality.mismatch(pref,r)?5800:3000);
@@ -929,7 +1019,7 @@ async function startCamera(){
  };
  feed.addEventListener('resize',layoutGrid);
  feed.onresize=()=>{if(active&&!busy)refresh()};
- statsTimer=setInterval(()=>{if(active&&!busy)refresh()},1000);
+ statsTimer=setInterval(()=>{if(!busy&&checkTracks())refresh()},1000);
 
  monitor=box.querySelector('.reading');
  box.style.backgroundColor='rgba(3,8,20,'+(1-style.trans/100)+')';
@@ -945,7 +1035,9 @@ async function startCamera(){
    if(rec?.state!=='recording')return;
    pause();clearInterval(timer);record.disabled=true;hint('正在保存本次录像…');rec.stop();
  }
- async function openCamera(request=prefFor(side),reopening=false){
+ async function openCamera(request=prefFor(side),reopening=false,target=side){
+   const previousId=quality.actual(videoTrack(),feed).deviceId;
+   const switching=target!==side;
    grid.hidden=true;
    endStream();setBusy(true);clearTimeout(noticeTimer);
    if(!reopening){
@@ -954,7 +1046,7 @@ async function startCamera(){
    }
    try{
      let src;
-     const facingMode={ideal:side};
+     const facingMode={ideal:target};
      try{
        src=await navigator.mediaDevices.getUserMedia({video:{facingMode,...quality.constraints(request)},audio:true});
      }catch(e){
@@ -962,43 +1054,68 @@ async function startCamera(){
        src=await navigator.mediaDevices.getUserMedia({video:{facingMode},audio:true});
      }
      if(!active){src.getTracks().forEach(t=>t.stop());return false}
-     stream=src;feed.srcObject=stream;feed.muted=true;
+     stream=src;
+     trackEvents=new AbortController();
+     for(const track of stream.getTracks()){
+       for(const event of ['ended','mute','unmute'])track.addEventListener(event,checkTracks,{signal:trackEvents.signal});
+     }
+     if(lostSource()){checkTracks();return false}
+     feed.srcObject=stream;feed.muted=true;
      await feed.play();if(!active)return false;
      layoutGrid();
-     const actualSide=quality.actual(videoTrack(),feed).facing;
-     const switched=actualSide&&actualSide!==side;
-     if(actualSide==='user'||actualSide==='environment')side=actualSide;
+     const {facing,deviceId}=quality.actual(videoTrack(),feed);
+     const known=facing==='user'||facing==='environment';
+     const sameDevice=switching&&previousId&&previousId===deviceId;
+     const failed=known?facing!==target:sameDevice;
+     if(known)side=facing;
+     else if(switching&&previousId&&deviceId&&!sameDevice)side=target;
      feed.style.transform=side==='user'?'scaleX(-1)':'none';
-     pref=switched?prefFor(side):request;
+     pref=failed?prefFor(side):request;
+     if(failed&&switching&&videoTrack().applyConstraints){
+       // The browser may have applied the other lens's settings to the original device.
+       try{await quality.configure(videoTrack(),pref,()=>active)}catch{}
+       if(!active)return false;
+     }
      caps=quality.capabilities(videoTrack());
      const r=refresh();
      if(!reopening){
        setBusy(false);keepAwake();
-       if(switched)hint('目标镜头不可用，已保留可用镜头。',3500);
+       if(failed)hint('目标镜头不可用，已保留可用镜头。',3500);
+       else if(switching&&!known)hint('浏览器未报告镜头朝向，请确认画面。',3500);
        else if(quality.mismatch(pref,r))hint(captureMessage(r),5400);
        else hint((voice?'已切为匀速。':'')+'按红键同时录像和提词',3200);
      }
-     return true;
+     checkTracks();
+     return active;
    }catch(e){
      if(!active)return false;
      cameraFailure(e.name==='NotAllowedError'?'请在 Safari 网站设置中允许相机和麦克风，或使用系统相机配合画中画。':'没有可用的摄像头或麦克风，请关闭其他占用设备的应用再试。');
      return false;
    }
  }
- flip.onclick=()=>{if(!started&&!busy){side=side==='user'?'environment':'user';openCamera()}};
+ flip.onclick=()=>{
+   if(started||busy)return;
+   const target=side==='user'?'environment':'user';
+   openCamera(prefFor(target),false,target);
+ };
  record.onclick=()=>{
    if(started){finish();return}
-   if(busy||!layer.hidden||!stream)return;
+   if(busy||!layer.hidden||!checkTracks())return;
    try{
      const mimeType=['video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported?.(t));
      rec=new MediaRecorder(stream,mimeType?{mimeType}:undefined);
      rec.ondataavailable=e=>{if(e.data?.size)parts.push(e.data)};
-     rec.onerror=()=>{if(active)hint('录制中断，正在检查已录视频…')};
+     rec.onerror=()=>{
+       if(!active)return;
+       interruption||='录制中断，请检查并保存已录部分。';
+       finish();
+     };
      rec.onstop=()=>{
        if(!active)return;
+       if(lostSource())checkTracks();
        const blob=new Blob(parts,{type:parts[0]?.type||rec.mimeType||'video/mp4'});
        if(!blob.size)cameraFailure('这次未录到视频，请重试或改用系统相机。');
-       else review(blob);
+       else review(blob,interruption||gapWarning);
      };
      // Only the original camera and microphone stream are recorded. No compositing.
      rec.start(1000);
@@ -1006,7 +1123,11 @@ async function startCamera(){
      $('recClock').hidden=false;$('recClock').classList.add('red');
      flip.disabled=toggle.disabled=true;toggle.classList.add('locked');
      notice.hidden=true;clearTimeout(noticeTimer);refresh();
-     timer=setInterval(()=>{$('recClock').textContent=time((performance.now()-startAt)/1000)},250);
+     timer=setInterval(()=>{
+       // A stopped track can change readyState without dispatching an ended event.
+       if(lostSource()){checkTracks();return}
+       $('recClock').textContent=time((performance.now()-startAt)/1000);
+     },250);
      if(!playing)play();
    }catch{cameraFailure('此设备不支持当前录像格式，请改用系统相机和画中画。')}
  };
@@ -1023,8 +1144,17 @@ window.addEventListener('resize',()=>{
  if(monitor)for(const key of ['--w','--h','--x','--y'])$('floatText').style.removeProperty(key);
  resize();
 });
-syncStyles();rebuild();new ResizeObserver(resize).observe(reader);
-if(document.fonts)document.fonts.ready.then(()=>{if(!sheet.open&&!playing)rebuild(true)});
+async function init(){
+ $('shell').inert=true;
+ await reloadLibrary();
+ try{prefs=store.preferences(shelf)}catch{}
+ style={...defaults,...prefs.style};
+ doc=shelf.files.find(f=>f.id===shelf.active)||shelf.files[0];
+ syncStyles();rebuild();new ResizeObserver(resize).observe(reader);
+ $('shell').inert=false;
+ if(document.fonts)document.fonts.ready.then(()=>{if(!sheet.open&&!playing)rebuild(true)});
+}
+init();
 if('serviceWorker' in navigator&&location.protocol==='https:'){
  navigator.serviceWorker.register('./sw.js').catch(()=>{});
 }

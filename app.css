@@ -352,4 +352,5 @@ dialog.film{height:100dvh;max-height:none;width:100%;max-width:none;border-radiu
 }
 
 #clipFormat{margin:0 0 9px;font-weight:600;color:#075cb7}
-#clipFormat+p{margin-top:0}
+#clipWarning{color:#a03315;font-weight:600}
+#clipWarning+p{margin-top:0}
