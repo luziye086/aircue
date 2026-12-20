@@ -385,6 +385,7 @@ function guide(){
  '<h3>添加到 iPhone 主屏幕</h3><p>在 Safari 打开这个页面，点分享按钮，选择“添加到主屏幕”。如果有“作为网页 App 打开”，请保持开启。建议添加后再录入文稿，Safari 和主屏幕应用可能分别保存数据。</p>'+
  '<h3>一句一行</h3><p>每句话从新的一行开始。稍长的句子会自动缩小字号，特别长的句子优先在逗号等停顿处分行。你可以在编辑时手动换行，或调小文字让每行容纳更多字。</p>'+
  '<h3>调整拍摄画质</h3><p>在“提词拍摄”中，录像前点红色录制键上方的“画质”，选择分辨率和帧率，再点“应用设置”。前后镜头各自记住你的选择。底部显示浏览器报告的采集值，录像期间设置锁定。回看时可查看成片分辨率。能读取 MP4 帧时间时，还会显示成片的平均帧率。</p>'+
+ '<h3>九宫格与竖屏拍摄</h3><p>点红键左侧的网格图标开关九宫格。黄色表示开启，辅助线不会录进视频。竖拍时请保持手机直立再切换画质。4K 和 60 fps 需要浏览器同时支持，未生效时可试 4K 30 fps 或 1080p 60 fps。</p>'+
  '<h3>配合苹果相机拍摄</h3><p>点“悬浮提词”，选“实时悬浮”，再点“开启实时悬浮”。小窗打开后直接滚动。先把相机留在“照片”模式，长按快门拍视频，向右滑动可锁定录像。请先短录一段，确认蓝色进度线一直在动。</p>'+
  '<h3>切到相机时小窗停住</h3><p>实时悬浮使用无声文字画面，视频悬浮使用本地生成的无声视频。iOS 仍可能暂停其中一种或两种。网页不能强制 iOS 持续播放。</p>'+
  '<h3>用台词卡分段拍</h3><p>选“台词卡”，在提词器里点“上一张”或“下一张”选好一段，再点“悬浮这张卡”。卡片保持暂停，只要小窗还显示，就可以看着台词录制。小窗的快进和快退键取决于 iOS，也可回到这里翻页。</p>'+
@@ -802,17 +803,21 @@ async function startCamera(){
    cameraFailure('此浏览器无法录像，请用 Safari 打开或使用画中画。');return;
  }
  let active=true,stream,rec,side='user',timer,observer,started=false,parts=[],startAt=0;
+ let repairTimer,repairTried=false,lastIssue='';
  const endStream=()=>{stream?.getTracks().forEach(track=>track.stop());stream=null};
  function cleanup(){
-   active=false;clearInterval(timer);clearInterval(statsTimer);clearTimeout(noticeTimer);observer?.disconnect();
+   active=false;clearInterval(timer);clearInterval(statsTimer);clearTimeout(noticeTimer);clearTimeout(repairTimer);observer?.disconnect();
    if(rec?.state==='recording')rec.stop();
    endStream();monitor=null;monShape=null;pause();unlock();
  }
  modal('提词拍摄','<video id="feed" autoplay playsinline muted></video>'+
+ '<div id="cameraGrid" hidden aria-hidden="true"></div>'+
  '<div id="floatArea"><div id="floatText"><div class="reading"><div class="reading-line"></div><div class="words"></div></div><div class="grip">'+icon('GripHorizontal')+'</div><div id="scaleFloat" aria-label="拖动调整大小"></div></div></div>'+
  '<div class="view-bottom"><p id="recordInfo" role="status">请允许相机和麦克风权限</p>'+
  '<div class="camera-tools"><button aria-label="退出拍摄" id="exitCam">'+icon('X')+'</button>'+CameraQuality.toggle+'<button id="toggleCam" aria-label="切换镜头">'+icon('SwitchCamera')+'</button></div>'+
- '<div class="camera-transport"><button id="camStart" aria-label="回到开头">'+icon('SkipBack')+'</button><button id="record" aria-label="开始录像" disabled></button><button id="camPlay" aria-label="播放台词">'+icon('Play')+'</button></div></div>'+
+ '<div class="camera-transport"><div><button id="camStart" aria-label="回到开头">'+icon('SkipBack')+'</button>'+
+ '<button id="gridToggle" aria-label="九宫格" title="九宫格" aria-controls="cameraGrid"><svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="19" height="19" rx="3"/><path d="M9 2.5v19m6-19v19M2.5 9h19m-19 6h19"/></svg></button></div>'+
+ '<button id="record" aria-label="开始录像" disabled></button><button id="camPlay" aria-label="播放台词">'+icon('Play')+'</button></div></div>'+
  CameraQuality.panel,cleanup);
  sheet.className='film';
  const feed=$('feed'),box=$('floatText'),record=$('record'),flip=$('toggleCam'),notice=$('recordInfo');
@@ -821,6 +826,20 @@ async function startCamera(){
  const prefFor=lens=>quality.choice(db.cameraQuality?.[lens]);
  let pref=prefFor(side),draft={...pref},caps={},busy=true,noticeTimer,statsTimer;
  const videoTrack=()=>stream?.getVideoTracks?.()[0];
+ const grid=$('cameraGrid'),gridToggle=$('gridToggle');
+ function layoutGrid(){
+   if(!active)return;
+   const enabled=db.cameraGrid!==false;
+   gridToggle.setAttribute('aria-pressed',String(enabled));
+   const frame=enabled&&quality.gridSize(feed.clientWidth,feed.clientHeight,feed.videoWidth,feed.videoHeight);
+   grid.hidden=!frame;
+   if(frame){
+     grid.style.width=frame.width+'px';
+     grid.style.height=frame.height+'px';
+   }
+ }
+ gridToggle.onclick=()=>{db.cameraGrid=db.cameraGrid===false;layoutGrid();persist()};
+ layoutGrid();
  function hint(text,timeout=0){
    clearTimeout(noticeTimer);
    notice.textContent=text;notice.hidden=false;
@@ -835,7 +854,7 @@ async function startCamera(){
    setIfChanged('captureActual',r.label);
    setIfChanged('captureReadout',r.brief);
    toggle.setAttribute('aria-label',name+'镜头，实际采集 '+r.label+(started?'，录像中不能调整':'，调整画质'));
-   toggle.classList.toggle('adjusted',quality.mismatch(pref,r));
+   toggle.classList.toggle('adjusted',!!lastIssue||quality.mismatch(pref,r));
    return r;
  }
  function setBusy(value){
@@ -852,7 +871,8 @@ async function startCamera(){
    const available=quality.allowed(caps,'size',draft.size)&&quality.allowed(caps,'fps',draft.fps);
    apply.disabled=busy||!available;
    $('qualityNote').textContent=!available?'当前镜头不支持这组设置，请改选可用档位。':
-     '灰色档位不可用。Safari 可能调整所选组合，以上方采集值为准。';
+     draft.size===2160&&draft.fps===60?'4K 和 60 fps 需要同时支持。应用后会核对实际采集值和取景方向。':
+     lastIssue||'灰色档位不可用。Safari 可能调整所选组合，以上方采集值为准。';
  }
  function panel(open){
    layer.hidden=!open;
@@ -872,48 +892,195 @@ async function startCamera(){
    draft[btn.dataset.setting]=Number(btn.dataset.value);
    renderOptions();
  };
- function captureMessage(r){
-   if(quality.mismatch(pref,r))return '所选 '+quality.describe(pref)+' 未完全生效。实际采集 '+r.label;
-   if((pref.size&&!r.short)||(pref.fps&&!r.fps))return '浏览器未返回全部参数。'+r.label;
-   return '实际采集 '+r.label;
+ // On phones the screen determines the intended orientation, not the
+ // sensor dimensions from getSettings(). Leave desktop webcams alone.
+ function phonePortrait(){
+   if(typeof window.orientation!=='number'&&(!navigator.maxTouchPoints||window.matchMedia?.('(pointer: fine)').matches))return null;
+   const type=screen.orientation?.type;
+   if(type)return type.startsWith('portrait');
+   if(typeof window.orientation==='number')return Math.abs(window.orientation)!==90;
+   return innerHeight>innerWidth;
  }
- apply.onclick=async()=>{
-   if(!active||started||busy||!stream)return;
-   const next={...draft},track=videoTrack();
-   setBusy(true);$('qualityNote').textContent='正在读取摄像头实际采集参数…';
-   let reopened=false;
-   try{
-     if(track?.applyConstraints){
-       try{await quality.configure(track,next,()=>active&&videoTrack()===track)}
-       catch(e){
-         if(!['NotSupportedError','TypeError'].includes(e.name))throw e;
-         reopened=true;
-       }
-     }else reopened=true;
-     if(!active)return;
-     if(reopened){
-       if(!await openCamera(next,true))return;
-     }else{
-       if(track!==videoTrack())return;
-       if(feed.paused)await feed.play();
-     }
-     if(!active)return;
-     pref=next;db.cameraQuality??={};db.cameraQuality[side]={...pref};persist();
-     caps=quality.capabilities(videoTrack());
-     setBusy(false);panel(false);
-     const r=refresh();hint(captureMessage(r),quality.mismatch(pref,r)?5800:3000);
-   }catch{
-     if(!active)return;
-     setBusy(false);refresh();renderOptions();
-     $('qualityNote').textContent='当前镜头无法应用这组参数。可以降低分辨率或帧率后重试。';
+ function portrait(){
+   const r=quality.actual(videoTrack(),feed);
+   return phonePortrait()??(r.width&&r.height?r.height>r.width:innerHeight>innerWidth);
+ }
+ function wrongWay(){
+   const vertical=phonePortrait();
+   return vertical!==null&&feed.videoWidth>0&&feed.videoHeight>0&&
+     feed.videoWidth!==feed.videoHeight&&vertical!==(feed.videoHeight>feed.videoWidth);
+ }
+ const highRate=p=>p.size===2160&&p.fps===60;
+ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ async function readFrame(fresh=false){
+   if(fresh||feed.paused){
+     let timeout;
+     try{
+       await Promise.race([feed.play(),new Promise((_,reject)=>{
+         timeout=setTimeout(()=>reject(new DOMException('Preview did not start','NotReadableError')),3500);
+       })]);
+     }finally{clearTimeout(timeout)}
    }
- };
- feed.onresize=()=>{if(active&&!busy)refresh()};
- statsTimer=setInterval(()=>{if(active&&!busy)refresh()},1000);
-
+   if(!active)return;
+   // Safari may resolve applyConstraints before the video element's resize.
+   // Wait for a new frame, then allow transient rotations to settle.
+   if(feed.requestVideoFrameCallback){
+     await new Promise((resolve,reject)=>{
+       const id=feed.requestVideoFrameCallback(()=>{clearTimeout(timeout);resolve()});
+       const timeout=setTimeout(()=>{
+         feed.cancelVideoFrameCallback?.(id);
+         if(!feed.videoWidth||!feed.videoHeight)reject(new DOMException('No camera frame','NotReadableError'));
+         else resolve();
+       },800);
+     });
+   }
+   if(active&&feed.videoWidth){
+     await wait(140);
+     if(active&&wrongWay())await wait(360);
+   }
+   if(!active)return;
+   layoutGrid();
+   return quality.actual(videoTrack(),feed);
+ }
+ async function connect(constraints){
+   endStream();
+   grid.hidden=true;
+   const src=await navigator.mediaDevices.getUserMedia({
+     video:{facingMode:{ideal:side},...constraints},audio:true
+   });
+   if(!active){src.getTracks().forEach(t=>t.stop());return}
+   stream=src;feed.srcObject=stream;feed.muted=true;
+   const r=await readFrame(true);
+   if(r)feed.style.transform=(r.facing||side)==='user'?'scaleX(-1)':'none';
+   return r;
+ }
+ async function attempt(target,fresh){
+   if(!active)return;
+   try{
+     if(fresh||!videoTrack()?.applyConstraints)return await connect(target);
+     await videoTrack().applyConstraints(target);
+     if(active)return await readFrame();
+   }catch(e){
+     if(!active)return;
+     if(['NotSupportedError','TypeError'].includes(e.name)&&!fresh&&videoTrack()?.applyConstraints)
+       return attempt(target,true);
+     if(!['OverconstrainedError','ConstraintNotSatisfiedError','NotReadableError','AbortError','TypeError','NotSupportedError'].includes(e.name))throw e;
+   }
+ }
+ async function negotiate(request,opening){
+   const {ideal,exact,flexible}=quality.targets(request,portrait());
+   const accepted=r=>r&&!wrongWay()&&quality.confirmed(request,r);
+   let r;
+   if(opening){
+     r=await attempt(ideal,true);
+     if(accepted(r)||(r?.facing&&r.facing!==side&&!wrongWay()))return r;
+   }
+   if(active&&videoTrack()?.applyConstraints&&(request.size||request.fps)){
+     r=await attempt(exact,false);
+     if(accepted(r))return r;
+     if(request.size){
+       r=await attempt(flexible,false);
+       if(accepted(r))return r;
+     }
+   }
+   // Some camera formats can only be selected when opening the device.
+   if(highRate(request)){
+     r=await attempt(flexible,true);
+     if(accepted(r))return r;
+   }
+   if(!active)return;
+   // Try the preferred values without forcing the shape or frame rate.
+   if(!opening||stream||highRate(request)){
+     r=await attempt(ideal,!stream);
+     if(r&&!wrongWay())return r;
+   }
+   if(highRate(request)){
+     r=await attempt(quality.targets({size:2160,fps:30},portrait()).ideal,true);
+     if(r&&!wrongWay())return r;
+   }
+   // If Safari rotated the preview or rejected the request, first restore a
+   // known usable format, then let the OS choose its native phone orientation.
+   if(!opening&&!highRate(pref)){
+     r=await attempt(quality.targets(pref,portrait()).ideal,true);
+     if(r&&!wrongWay())return r;
+   }
+   return attempt({},true);
+ }
+ function report(request,r){
+   if(quality.mismatch(request,r)){
+     const tip=highRate(request)?' 可试 4K 30 fps 或 1080p 60 fps。':'';
+     return '所选 '+quality.describe(request)+' 未完全生效。实际采集 '+r.label+'。'+tip;
+   }
+   if(!quality.confirmed(request,r))return '浏览器未返回全部参数。'+r.label;
+   return '';
+ }
+ function remember(request,r){
+   pref=quality.confirmed(request,r)?request:quality.effective(request,r);
+   db.cameraQuality??={};db.cameraQuality[side]={...pref};persist();
+ }
+ async function changeQuality(request,opening=false){
+   clearTimeout(repairTimer);repairTimer=null;repairTried=false;
+   setBusy(true);clearTimeout(noticeTimer);
+   if(opening){
+     $('captureReadout').textContent='读取中';
+     if(stream)hint('切换镜头中…');
+   }else $('qualityNote').textContent='正在检查采集画质和取景方向…';
+   try{
+     const r=await negotiate(request,opening);
+     if(!active)return;
+     if(!r||!stream)throw Error('camera unavailable');
+     const switched=r.facing&&r.facing!==side;
+     if(r.facing==='user'||r.facing==='environment')side=r.facing;
+     caps=quality.capabilities(videoTrack());
+     lastIssue=switched?'目标镜头不可用，已保留可用镜头。':report(request,r);
+     if(wrongWay()){
+       lastIssue='取景方向与手机不一致，请保持手机直立，选择自动画质或切换镜头。';
+       repairTried=true;
+     }else if(!switched)remember(request,r);
+     else pref=prefFor(side);
+     setBusy(false);refresh();keepAwake();
+     if(!opening)panel(false);
+     const normal=opening?(voice?'已切为匀速。':'')+'按红键同时录像和提词':'实际采集 '+r.label;
+     hint(lastIssue||normal,lastIssue?7500:3200);
+   }catch(e){
+     if(!active)return;
+     if(opening||!stream||videoTrack()?.readyState==='ended'){
+       cameraFailure(e.name==='NotAllowedError'?'请在 Safari 网站设置中允许相机和麦克风。':'无法打开相机或麦克风，请关闭其他占用设备的应用后重试。');
+     }else{
+       setBusy(false);refresh();renderOptions();
+       $('qualityNote').textContent='当前镜头无法应用这组参数。可以降低分辨率或帧率后重试。';
+     }
+   }
+ }
+ apply.onclick=()=>{if(active&&!started&&!busy&&stream)changeQuality({...draft})};
+ // A few iOS versions report the new frame size well after the constraints
+ // settle. Reopen without dimensions at most once, never during recording.
+ function checkOrientation(){
+   if(!active||busy||started||!stream||!layer.hidden)return;
+   if(!wrongWay()){
+     clearTimeout(repairTimer);repairTimer=null;
+     return;
+   }
+   if(repairTried||repairTimer)return;
+   repairTimer=setTimeout(async()=>{
+     repairTimer=null;
+     if(!active||busy||started||!stream||!layer.hidden||!wrongWay())return;
+     repairTried=true;setBusy(true);hint('正在恢复取景方向…');
+     try{
+       const r=await connect({});
+       if(!active)return;
+       caps=quality.capabilities(videoTrack());
+       lastIssue=wrongWay()?'当前镜头方向不匹配，请切换镜头。':'已恢复自动画质。实际采集 '+r.label;
+       if(!wrongWay())remember({size:0,fps:0},r);
+       setBusy(false);refresh();hint(lastIssue,6500);
+     }catch{if(active)cameraFailure('无法恢复取景方向，请重新打开相机。')}
+   },800);
+ }
+ feed.onresize=()=>{if(active){layoutGrid();if(!busy){refresh();checkOrientation()}}};
+ statsTimer=setInterval(()=>{if(active&&!busy){refresh();checkOrientation()}},1000);
  monitor=box.querySelector('.reading');
  box.style.backgroundColor='rgba(3,8,20,'+(1-style.trans/100)+')';
- observer=new ResizeObserver(resize);observer.observe(box);resize();moveOverlay(box);
+ observer=new ResizeObserver(()=>{resize();layoutGrid()});observer.observe(box);observer.observe(feed);resize();moveOverlay(box);
  overrideClose=()=>{
    if(!layer.hidden&&!busy){panel(false);return}
    if(rec?.state==='recording'){finish();return}
@@ -925,48 +1092,14 @@ async function startCamera(){
    if(rec?.state!=='recording')return;
    pause();clearInterval(timer);record.disabled=true;hint('正在保存本次录像…');rec.stop();
  }
- async function openCamera(request=prefFor(side),reopening=false){
-   endStream();setBusy(true);clearTimeout(noticeTimer);
-   if(!reopening){
-     $('captureReadout').textContent='读取中';
-     if(feed.srcObject)hint('切换镜头中…');
-   }
-   try{
-     let src;
-     const facingMode={ideal:side};
-     try{
-       src=await navigator.mediaDevices.getUserMedia({video:{facingMode,...quality.constraints(request)},audio:true});
-     }catch(e){
-       if(e.name!=='OverconstrainedError'||!active)throw e;
-       src=await navigator.mediaDevices.getUserMedia({video:{facingMode},audio:true});
-     }
-     if(!active){src.getTracks().forEach(t=>t.stop());return false}
-     stream=src;feed.srcObject=stream;feed.muted=true;
-     await feed.play();if(!active)return false;
-     const actualSide=quality.actual(videoTrack(),feed).facing;
-     const switched=actualSide&&actualSide!==side;
-     if(actualSide==='user'||actualSide==='environment')side=actualSide;
-     feed.style.transform=side==='user'?'scaleX(-1)':'none';
-     pref=switched?prefFor(side):request;
-     caps=quality.capabilities(videoTrack());
-     const r=refresh();
-     if(!reopening){
-       setBusy(false);keepAwake();
-       if(switched)hint('目标镜头不可用，已保留可用镜头。',3500);
-       else if(quality.mismatch(pref,r))hint(captureMessage(r),5400);
-       else hint((voice?'已切为匀速。':'')+'按红键同时录像和提词',3200);
-     }
-     return true;
-   }catch(e){
-     if(!active)return false;
-     cameraFailure(e.name==='NotAllowedError'?'请在 Safari 网站设置中允许相机和麦克风，或使用系统相机配合画中画。':'没有可用的摄像头或麦克风，请关闭其他占用设备的应用再试。');
-     return false;
-   }
- }
- flip.onclick=()=>{if(!started&&!busy){side=side==='user'?'environment':'user';openCamera()}};
+ flip.onclick=()=>{if(!started&&!busy){side=side==='user'?'environment':'user';changeQuality(prefFor(side),true)}};
  record.onclick=()=>{
    if(started){finish();return}
    if(busy||!layer.hidden||!stream)return;
+   if(wrongWay()){
+     hint('取景方向与手机不一致，暂未录像。请保持手机方向稳定或切换镜头。',5000);
+     checkOrientation();return;
+   }
    try{
      const mimeType=['video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported?.(t));
      rec=new MediaRecorder(stream,mimeType?{mimeType}:undefined);
@@ -988,7 +1121,7 @@ async function startCamera(){
      if(!playing)play();
    }catch{cameraFailure('此设备不支持当前录像格式，请改用系统相机和画中画。')}
  };
- await openCamera();
+ await changeQuality(prefFor(side),true);
 }
 $('camera').onclick=startCamera;
 document.addEventListener('visibilitychange',()=>{

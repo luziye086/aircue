@@ -1,5 +1,5 @@
-const name='aircue-static-v6';
-const files=['./','./app.css?v=6','./engine.js?v=6','./movie.js?v=6','./icons.js','./quality.js?v=6','./app.js?v=6','./vendor/mux.js','./vendor/hme.js','./silk.webp','./manifest.webmanifest','./mark.svg','./icon-180.png','./icon-192.png','./icon-512.png'];
+const name='aircue-static-v7';
+const files=['./','./app.css?v=7','./engine.js?v=7','./movie.js?v=7','./icons.js','./quality.js?v=7','./app.js?v=7','./vendor/mux.js','./vendor/hme.js','./silk.webp','./manifest.webmanifest','./mark.svg','./icon-180.png','./icon-192.png','./icon-512.png'];
 const urls=files.map(src=>new URL(src,self.location).href);
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const cache=await caches.open(name);
