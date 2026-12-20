@@ -16,10 +16,8 @@ const CameraQuality=(()=>{
  }
  function actual(track,feed){
    const s=settings(track);
-   // The decoded frame is the viewfinder's real orientation. getSettings()
-   // on iOS can instead give landscape sensor dimensions for a portrait frame.
-   const frame=valid(feed?.videoWidth)&&valid(feed?.videoHeight);
-   const width=frame?feed.videoWidth:s.width,height=frame?feed.videoHeight:s.height;
+   const fromTrack=valid(s.width)&&valid(s.height);
+   const width=fromTrack?s.width:feed?.videoWidth,height=fromTrack?s.height:feed?.videoHeight;
    const fps=valid(s.frameRate)?s.frameRate:null;
    const res=valid(width)&&valid(height)?width+' × '+height:null;
    const long=Math.max(width,height),short=Math.min(width,height);
@@ -44,36 +42,31 @@ const CameraQuality=(()=>{
    const long=Math.round(n*16/9);
    return fits(long,caps.width)&&fits(n,caps.height)||fits(n,caps.width)&&fits(long,caps.height);
  }
- function targets(pref,portrait){
-   const size=pref.size||1080,long=Math.round(size*16/9);
-   const width=portrait?size:long,height=portrait?long:size;
-   const ideal={width:{ideal:width},height:{ideal:height}};
-   const exact=pref.size?{width:{exact:width},height:{exact:height}}:{...ideal};
-   // Sensor axes can differ from the orientation of the delivered video.
-   // Bound both edges without ever requesting the opposite aspect ratio.
-   const flexible=pref.size?{
-     width:{min:size,ideal:width,max:long},
-     height:{min:size,ideal:height,max:long}
-   }:{...ideal};
+ function constraints(pref,strict=false,portrait=false){
+   const h=pref.size||1080,w=Math.round(h*16/9);
+   const dim=value=>strict&&pref.size?{exact:value}:{ideal:value};
+   const c={width:dim(portrait?h:w),height:dim(portrait?w:h)};
    if(pref.fps){
-     ideal.frameRate={ideal:pref.fps};
-     // Allow standard rates such as 59.94 fps.
-     exact.frameRate=flexible.frameRate={min:pref.fps*.995,ideal:pref.fps,max:pref.fps*1.005};
+     // 23.976, 29.97 and 59.94 are normal camera rates.
+     c.frameRate=strict?{min:pref.fps*.995,ideal:pref.fps,max:pref.fps*1.005}:{ideal:pref.fps};
    }
-   return {ideal,exact,flexible};
+   return c;
  }
- function confirmed(pref,r){
-   return !mismatch(pref,r)&&(!pref.size||valid(r.short))&&(!pref.fps||valid(r.fps));
- }
- function effective(pref,r){
-   const fps=rates.find(n=>n&&Math.abs(n-r.fps)<=n*.005);
-   const known=sizes.has(r.short)&&Math.round(r.short*16/9)===r.long;
-   return {size:pref.size&&known?r.short:0,fps:pref.fps&&fps?fps:0};
- }
- function gridSize(w,h,videoWidth,videoHeight){
-   if(![w,h,videoWidth,videoHeight].every(valid))return null;
-   const factor=Math.min(w/videoWidth,h/videoHeight);
-   return {width:videoWidth*factor,height:videoHeight*factor};
+ async function configure(track,pref,stillOpen){
+   const s=settings(track);
+   const portrait=s.height>s.width;
+   const attempts=[];
+   if(pref.size||pref.fps)attempts.push(constraints(pref,true,portrait));
+   // Some devices report portrait settings while accepting only sensor orientation.
+   if(pref.size)attempts.push(constraints(pref,true,!portrait));
+   attempts.push(constraints(pref,false,portrait));
+   for(const target of attempts){
+     if(!stillOpen())return;
+     try{await track.applyConstraints(target);return}
+     catch(e){
+       if(target===attempts.at(-1)||!['OverconstrainedError','ConstraintNotSatisfiedError','TypeError'].includes(e.name))throw e;
+     }
+   }
  }
  const describe=p=>sizes.get(p.size)+' · '+(p.fps?p.fps+' fps':'自动帧率');
  function options(key,values){
@@ -87,7 +80,7 @@ const CameraQuality=(()=>{
    '<h3 id="sizePref">目标分辨率</h3><div class="qualityChoices" role="group" aria-labelledby="sizePref">'+options('size',[...sizes])+'</div>'+
    '<h3 id="ratePref">目标帧率 <span>fps</span></h3><div class="qualityChoices" role="group" aria-labelledby="ratePref">'+options('fps',rates.map(v=>[v,v||'自动']))+'</div>'+
    '<p id="qualityNote" role="status"></p><button class="primary" id="applyQuality">应用设置</button></section></div>';
- return {choice,actual,capabilities,allowed,targets,confirmed,effective,gridSize,mismatch,describe,toggle,panel};
+ return {choice,actual,capabilities,allowed,constraints,configure,mismatch,describe,toggle,panel};
 })();
 
 // Calculate the average from video sample durations, never from the requested fps.
